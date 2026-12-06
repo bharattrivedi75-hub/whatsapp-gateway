@@ -4,7 +4,7 @@ const QRCode = require('qrcode');
 const pino = require('pino');
 const path = require('path');
 const fs = require('fs');
-let makeWASocket, DisconnectReason, useMultiFileAuthState, fetchLatestBaileysVersion, Browsers;
+let makeWASocket, DisconnectReason, useMultiFileAuthState, fetchLatestBaileysVersion, fetchLatestWaWebVersion, Browsers;
 
 async function loadBaileys() {
     if (!makeWASocket) {
@@ -13,8 +13,14 @@ async function loadBaileys() {
         DisconnectReason = baileys.DisconnectReason;
         useMultiFileAuthState = baileys.useMultiFileAuthState;
         fetchLatestBaileysVersion = baileys.fetchLatestBaileysVersion;
+        fetchLatestWaWebVersion = baileys.fetchLatestWaWebVersion;
         Browsers = baileys.Browsers;
     }
+}
+
+function isWsReady(sock) {
+    if (!sock || !sock.ws) return false;
+    return Boolean(sock.ws.isOpen || sock.ws.readyState === 1 || sock.ws.socket?.readyState === 1);
 }
 
 const app = express();
@@ -80,7 +86,18 @@ async function initSocket(session) {
     try {
         await loadBaileys();
         const { state, saveCreds } = await useMultiFileAuthState(session.authFolder);
-        const { version } = await fetchLatestBaileysVersion();
+        let version;
+        try {
+            const waVer = fetchLatestWaWebVersion ? await fetchLatestWaWebVersion() : null;
+            if (waVer && waVer.isLatest && Array.isArray(waVer.version)) {
+                version = waVer.version;
+            }
+        } catch (_) {}
+        if (!version) {
+            const baileysVer = await fetchLatestBaileysVersion();
+            version = baileysVer.version;
+        }
+        console.log(`[Session ${session.id}] Initializing WhatsApp socket with WA version: ${version?.join('.')}`);
 
         session.connectionState = 'CONNECTING';
 
@@ -194,7 +211,8 @@ async function initSocket(session) {
                 const statusCode = lastDisconnect?.error?.output?.statusCode;
                 const isRestartRequired = statusCode === 515;
                 const isLoggedOut = statusCode === DisconnectReason.loggedOut;
-                const shouldReconnect = !isLoggedOut && (isRestartRequired || !!session.connectedUser);
+                const isRegistered = !!session.sock?.authState?.creds?.registered;
+                const shouldReconnect = !isLoggedOut && (isRestartRequired || !!session.connectedUser || isRegistered);
 
                 console.log(`[Session ${session.id}] Connection closed (status: ${statusCode}), restartRequired: ${isRestartRequired}, reconnect: ${shouldReconnect}`);
 
@@ -267,8 +285,8 @@ app.post('/api/pairing-code', async (req, res) => {
         }
 
         // If socket is dead, closed, or disconnected, re-initialize fresh live socket
-        const isWsOpen = session.sock && session.sock.ws && session.sock.ws.readyState === 1;
-        if (!isWsOpen || session.connectionState === 'DISCONNECTED') {
+        const wsOpen = isWsReady(session.sock);
+        if (!wsOpen || session.connectionState === 'DISCONNECTED') {
             console.log(`[Session ${session.id}] Socket is disconnected/closed. Re-initializing fresh socket for pairing code...`);
             if (!session.sock?.authState?.creds?.registered) {
                 try {
@@ -280,14 +298,25 @@ app.post('/api/pairing-code', async (req, res) => {
             await initSocket(session);
         }
 
-        // Wait until WebSocket is ready
+        // Wait until WebSocket is ready and handshake has started (max ~12s)
         let waitAttempts = 0;
-        while ((!session.sock?.ws || session.sock.ws.readyState !== 1) && waitAttempts < 25) {
+        while ((!isWsReady(session.sock) || session.connectionState === 'CONNECTING') && waitAttempts < 24) {
+            if (isWsReady(session.sock) && session.connectionState === 'SCAN_QR') break;
+            if (session.connectionState === 'CONNECTED') break;
             await new Promise(r => setTimeout(r, 500));
             waitAttempts++;
         }
 
-        if (!session.sock || !session.sock.ws || session.sock.ws.readyState !== 1) {
+        if (session.connectionState === 'CONNECTED') {
+            return res.json({
+                success: true,
+                alreadyConnected: true,
+                phone: session.connectedUser,
+                message: 'WhatsApp is already connected for this session!'
+            });
+        }
+
+        if (!isWsReady(session.sock)) {
             // One more forced reset and restart if still not connected
             try {
                 fs.rmSync(session.authFolder, { recursive: true, force: true });
@@ -296,14 +325,15 @@ app.post('/api/pairing-code', async (req, res) => {
             session.isStarting = false;
             await initSocket(session);
             let retryWait = 0;
-            while ((!session.sock?.ws || session.sock.ws.readyState !== 1) && retryWait < 20) {
+            while ((!isWsReady(session.sock) || session.connectionState === 'CONNECTING') && retryWait < 24) {
+                if (isWsReady(session.sock) && session.connectionState === 'SCAN_QR') break;
                 await new Promise(r => setTimeout(r, 500));
                 retryWait++;
             }
         }
 
-        if (!session.sock) {
-            return res.status(503).json({ success: false, error: 'Socket is initializing, please try again in 5 seconds.' });
+        if (!session.sock || !isWsReady(session.sock)) {
+            return res.status(503).json({ success: false, error: 'WhatsApp socket is still connecting, please tap again in 3 seconds.' });
         }
 
         if (!session.sock.authState.creds.registered) {
@@ -319,7 +349,8 @@ app.post('/api/pairing-code', async (req, res) => {
                 session.isStarting = false;
                 await initSocket(session);
                 let retryWait = 0;
-                while ((!session.sock?.ws || session.sock.ws.readyState !== 1) && retryWait < 25) {
+                while ((!isWsReady(session.sock) || session.connectionState === 'CONNECTING') && retryWait < 24) {
+                    if (isWsReady(session.sock) && session.connectionState === 'SCAN_QR') break;
                     await new Promise(r => setTimeout(r, 500));
                     retryWait++;
                 }
