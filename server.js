@@ -410,6 +410,7 @@ app.post('/api/pairing-code', async (req, res) => {
         }
 
         const session = await getOrCreateSession(sessionId);
+        session.wasLoggedOut = false;
 
         if (session.connectionState === 'CONNECTED') {
             return res.json({

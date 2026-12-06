@@ -1,7 +1,7 @@
 {
-  "latestVersionCode": 9,
-  "latestVersionName": "1.8",
+  "latestVersionCode": 10,
+  "latestVersionName": "1.9",
   "apkUrl": "https://github.com/bharattrivedi75-hub/whatsapp-gateway/raw/main/PulseSend.apk",
-  "changelog": "૧. WhatsApp વારંવાર ડિસ્કનેક્ટ ન થાય તે માટે કાયમી સેશન બેકઅપ અને ઓટો-રિસ્ટોર સિસ્ટમ.\n૨. સર્વર રીસ્ટાર્ટ/સ્લીપ થાય તો પણ મોબાઈલમાંથી આપમેળે WhatsApp ફરી કનેક્ટ થઈ જશે.\n૩. પેરિંગ કોડ નાખ્યા પછી આપમેળે કનેક્શન ડિટેક્ટ અને બેકઅપ સેવ થશે.",
+  "changelog": "૧. સર્વર અથવા એપનું કોઈ પણ નવું અપડેટ આવે એટલે બેકગ્રાઉન્ડમાં આપમેળે ડાઉનલોડ અને ૧-ટેપ ઇન્સ્ટોલ.\n૨. WhatsApp લૉગઆઉટ થાય તો મોબાઈલમાં તરત હાઈ-પ્રાયોરિટી નોટિફિકેશન એલર્ટ ('ફરી લૉગિન કરો').\n૩. સર્વર રીસ્ટાર્ટ કે પ્રોટોકોલ અપડેટમાં WhatsApp કનેક્શન આપમેળે સિંક અને રિસ્ટોર.",
   "forceUpdate": false
 }
