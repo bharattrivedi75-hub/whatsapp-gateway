@@ -1,7 +1,7 @@
 {
-  "latestVersionCode": 8,
-  "latestVersionName": "1.7",
+  "latestVersionCode": 9,
+  "latestVersionName": "1.8",
   "apkUrl": "https://github.com/bharattrivedi75-hub/whatsapp-gateway/raw/main/PulseSend.apk",
-  "changelog": "૧. WhatsApp Pairing Code ('Connection Closed') એરર સંપૂર્ણપણે ફિક્સ કરી દીધી છે.\n૨. ઇન્ટરનેટ/DNS ન મળે તો ઓટોમેટિક વેઇટ અને રીટ્રાય સિસ્ટમ ઉમેરી.",
+  "changelog": "૧. WhatsApp વારંવાર ડિસ્કનેક્ટ ન થાય તે માટે કાયમી સેશન બેકઅપ અને ઓટો-રિસ્ટોર સિસ્ટમ.\n૨. સર્વર રીસ્ટાર્ટ/સ્લીપ થાય તો પણ મોબાઈલમાંથી આપમેળે WhatsApp ફરી કનેક્ટ થઈ જશે.\n૩. પેરિંગ કોડ નાખ્યા પછી આપમેળે કનેક્શન ડિટેક્ટ અને બેકઅપ સેવ થશે.",
   "forceUpdate": false
 }

@@ -27,7 +27,7 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
 
 const ROOT_AUTH_FOLDER = path.join(__dirname, 'auth_info');
 if (!fs.existsSync(ROOT_AUTH_FOLDER)) {
@@ -71,6 +71,8 @@ async function getOrCreateSession(sessionId) {
         pairingCode: null,
         contacts: new Map(), // phone -> { id, name, phone }
         reconnectAttempts: 0,
+        lastDisconnectCode: null,
+        wasLoggedOut: false,
         isStarting: false
     };
 
@@ -118,7 +120,7 @@ async function initSocket(session) {
             connectTimeoutMs: 60000,
             defaultQueryTimeoutMs: 60000,
             emitOwnEvents: false,
-            markOnlineOnConnect: true,
+            markOnlineOnConnect: false,
             syncFullHistory: false
         });
 
@@ -199,6 +201,8 @@ async function initSocket(session) {
                 session.currentQR = null;
                 session.pairingCode = null;
                 session.reconnectAttempts = 0;
+                session.lastDisconnectCode = null;
+                session.wasLoggedOut = false;
                 const jid = sock.user?.id || '';
                 session.connectedUser = jid.split(':')[0] || jid.split('@')[0];
                 console.log(`\n========================================`);
@@ -209,29 +213,38 @@ async function initSocket(session) {
 
             if (connection === 'close') {
                 const statusCode = lastDisconnect?.error?.output?.statusCode;
+                session.lastDisconnectCode = statusCode || null;
                 const isRestartRequired = statusCode === 515;
-                const isLoggedOut = statusCode === DisconnectReason.loggedOut;
+                const isLoggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401;
+                const isReplaced = statusCode === DisconnectReason.connectionReplaced || statusCode === 440;
                 const isRegistered = !!session.sock?.authState?.creds?.registered;
                 const shouldReconnect = !isLoggedOut && (isRestartRequired || !!session.connectedUser || isRegistered);
 
-                console.log(`[Session ${session.id}] Connection closed (status: ${statusCode}), restartRequired: ${isRestartRequired}, reconnect: ${shouldReconnect}`);
+                console.log(`[Session ${session.id}] Connection closed (status: ${statusCode}), restartRequired: ${isRestartRequired}, replaced: ${isReplaced}, reconnect: ${shouldReconnect}`);
 
                 if (shouldReconnect) {
                     session.reconnectAttempts++;
                     session.connectionState = 'CONNECTING';
-                    const delay = isRestartRequired ? 2000 : Math.min(session.reconnectAttempts * 3000, 15000);
+                    const delay = isRestartRequired
+                        ? 1500
+                        : isReplaced
+                            ? 10000
+                            : Math.min(session.reconnectAttempts * 2500, 15000);
                     setTimeout(() => initSocket(session), delay);
                 } else {
                     session.connectionState = 'DISCONNECTED';
                     session.connectedUser = null;
                     session.currentQR = null;
                     session.pairingCode = null;
-                    console.log(`[Session ${session.id}] Session idle/logged out. Stopped reconnect loop.`);
-                    try {
-                        if (isLoggedOut) {
+                    if (isLoggedOut) {
+                        session.wasLoggedOut = true;
+                        console.log(`[Session ${session.id}] Logged out from WhatsApp phone. Clearing auth folder.`);
+                        try {
                             fs.rmSync(session.authFolder, { recursive: true, force: true });
-                        }
-                    } catch (_) {}
+                        } catch (_) {}
+                    } else {
+                        console.log(`[Session ${session.id}] Session idle. Stopped reconnect loop.`);
+                    }
                 }
             }
         });
@@ -243,6 +256,10 @@ async function initSocket(session) {
 
 // ---------------------- REST APIs ----------------------
 
+app.get('/health', (req, res) => {
+    res.json({ ok: true, uptime: Math.round(process.uptime()) });
+});
+
 // 1. Connection status - Strictly isolated per device session!
 app.get('/api/status', async (req, res) => {
     const sessionId = getSessionIdFromReq(req);
@@ -252,10 +269,129 @@ app.get('/api/status', async (req, res) => {
         sessionId: session.id,
         status: session.connectionState,
         connected: session.connectionState === 'CONNECTED',
+        registered: Boolean(session.sock?.authState?.creds?.registered),
+        wasLoggedOut: Boolean(session.wasLoggedOut),
         phone: session.connectedUser,
         qr: session.currentQR,
         pairingCode: session.pairingCode
     });
+});
+
+// 1.1 Backup encrypted/JSON auth_info so Android phone permanently keeps the WhatsApp link even if Render sleeps/restarts!
+app.get('/api/session/backup', (req, res) => {
+    try {
+        const sessionId = getSessionIdFromReq(req);
+        const session = sessions.get(sessionId);
+        const authPath = session?.authFolder || path.join(ROOT_AUTH_FOLDER, sessionId);
+        const credsPath = path.join(authPath, 'creds.json');
+        if (!fs.existsSync(credsPath)) {
+            return res.status(404).json({ success: false, error: 'No registered session found to backup' });
+        }
+        const credsContent = fs.readFileSync(credsPath, 'utf8');
+        const credsJson = JSON.parse(credsContent);
+        if (!credsJson.registered) {
+            return res.status(400).json({ success: false, error: 'Session is not registered yet' });
+        }
+
+        const files = {};
+        for (const entry of fs.readdirSync(authPath)) {
+            const fullPath = path.join(authPath, entry);
+            if (fs.statSync(fullPath).isFile()) {
+                files[entry] = fs.readFileSync(fullPath, 'utf8');
+            }
+        }
+        return res.json({
+            success: true,
+            sessionId,
+            phone: session?.connectedUser || null,
+            files
+        });
+    } catch (err) {
+        return res.status(500).json({ success: false, error: err.message });
+    }
+});
+
+// 1.2 Restore auth_info from Android phone backup automatically after Render cold-start/restart!
+app.post('/api/session/restore', async (req, res) => {
+    try {
+        const sessionId = getSessionIdFromReq(req);
+        const { files } = req.body || {};
+        if (!files || typeof files !== 'object' || !files['creds.json']) {
+            return res.status(400).json({ success: false, error: 'Valid backup files with creds.json required' });
+        }
+
+        const sessionAuthPath = path.join(ROOT_AUTH_FOLDER, sessionId);
+        let session = sessions.get(sessionId);
+        if (session && session.connectionState === 'CONNECTED') {
+            return res.json({
+                success: true,
+                connected: true,
+                status: 'CONNECTED',
+                phone: session.connectedUser,
+                sessionId
+            });
+        }
+
+        if (session?.sock) {
+            try {
+                session.sock.ev.removeAllListeners();
+                session.sock.end();
+            } catch (_) {}
+        }
+
+        if (!fs.existsSync(sessionAuthPath)) {
+            fs.mkdirSync(sessionAuthPath, { recursive: true });
+        }
+
+        for (const [rawName, content] of Object.entries(files)) {
+            const safeName = path.basename(rawName);
+            if (safeName && typeof content === 'string') {
+                fs.writeFileSync(path.join(sessionAuthPath, safeName), content, 'utf8');
+            }
+        }
+
+        if (!session) {
+            session = {
+                id: sessionId,
+                authFolder: sessionAuthPath,
+                sock: null,
+                connectionState: 'CONNECTING',
+                currentQR: null,
+                connectedUser: null,
+                pairingCode: null,
+                contacts: new Map(),
+                reconnectAttempts: 0,
+                lastDisconnectCode: null,
+                wasLoggedOut: false,
+                isStarting: false
+            };
+            sessions.set(sessionId, session);
+        } else {
+            session.wasLoggedOut = false;
+            session.reconnectAttempts = 0;
+            session.isStarting = false;
+        }
+
+        console.log(`[Session ${sessionId}] Restored ${Object.keys(files).length} auth file(s) from device backup. Reconnecting...`);
+        await initSocket(session);
+
+        let waited = 0;
+        while (session.connectionState === 'CONNECTING' && waited < 24) {
+            await new Promise(r => setTimeout(r, 500));
+            waited++;
+        }
+
+        return res.json({
+            success: true,
+            connected: session.connectionState === 'CONNECTED',
+            status: session.connectionState,
+            phone: session.connectedUser,
+            sessionId
+        });
+    } catch (err) {
+        console.error('[Session Restore Error]:', err);
+        return res.status(500).json({ success: false, error: err.message });
+    }
 });
 
 // 2. Request 8-Digit Pairing Code (No QR / Desktop required!)
@@ -398,6 +534,12 @@ app.post('/api/send', async (req, res) => {
         }
 
         const session = await getOrCreateSession(sessionId);
+
+        // If session has saved creds on disk but went DISCONNECTED, wake socket up
+        if (session.connectionState === 'DISCONNECTED' && fs.existsSync(path.join(session.authFolder, 'creds.json'))) {
+            session.isStarting = false;
+            await initSocket(session);
+        }
 
         // Cold-start handling: If this device's session is currently CONNECTING (e.g. Render waking from sleep), wait up to 20 seconds
         let waitSeconds = 0;
@@ -817,14 +959,14 @@ app.listen(PORT, '0.0.0.0', () => {
     // initialize default session
     getOrCreateSession('default');
 
-    // Keep-alive self-ping every 8 minutes to prevent Render Free Tier from sleeping
+    // Keep-alive self-ping every 4 minutes to prevent Render Free Tier from sleeping
     const PING_URL = process.env.RENDER_EXTERNAL_URL || 'https://whatsapp-gateway-qgmd.onrender.com';
     setInterval(() => {
         try {
-            fetch(`${PING_URL}/api/status`)
+            fetch(`${PING_URL}/health`)
                 .then(r => r.json())
-                .then(data => console.log(`[Keep-Alive] Ping success (${data.status}, phone: +${data.phone})`))
+                .then(data => console.log(`[Keep-Alive] Ping success (uptime: ${data.uptime}s)`))
                 .catch(err => console.log(`[Keep-Alive] Ping error: ${err.message}`));
         } catch (_) {}
-    }, 8 * 60 * 1000);
+    }, 4 * 60 * 1000);
 });
