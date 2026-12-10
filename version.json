@@ -1,7 +1,7 @@
 {
-  "latestVersionCode": 10,
-  "latestVersionName": "1.9",
+  "latestVersionCode": 11,
+  "latestVersionName": "2.0",
   "apkUrl": "https://github.com/bharattrivedi75-hub/whatsapp-gateway/raw/main/PulseSend.apk",
-  "changelog": "૧. સર્વર અથવા એપનું કોઈ પણ નવું અપડેટ આવે એટલે બેકગ્રાઉન્ડમાં આપમેળે ડાઉનલોડ અને ૧-ટેપ ઇન્સ્ટોલ.\n૨. WhatsApp લૉગઆઉટ થાય તો મોબાઈલમાં તરત હાઈ-પ્રાયોરિટી નોટિફિકેશન એલર્ટ ('ફરી લૉગિન કરો').\n૩. સર્વર રીસ્ટાર્ટ કે પ્રોટોકોલ અપડેટમાં WhatsApp કનેક્શન આપમેળે સિંક અને રિસ્ટોર.",
+  "changelog": "૧. સવારે ફોન Deep Sleep માં હોય તો પણ Wi-Fi/નેટ ચાલુ રાખવા Battery Optimization ('Allow Background') સેટિંગ અને WifiLock ઉમેર્યું.\n૨. જો કોઈ કારણસર નેટ બંધ હોય તો મેસેજ ફેઇલ થઈને અટકી નહીં જાય — ૨, ૩, ૫ મિનિટે અને નેટ ચાલુ થતા જ આપમેળે ફરી મોકલાઈ જશે (Auto-Retry).\n૩. Android DNS નેગેટિવ કેશ ફિક્સ અને ૬૦ સેકન્ડ નેટવર્ક વેઇટ સિસ્ટમ.",
   "forceUpdate": false
 }
